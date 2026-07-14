@@ -1,0 +1,12 @@
+{
+  "float": [
+    {
+      "name": "padding",
+      "value": "10vp"
+    },
+    {
+      "name": "margin",
+      "value": "5"
+    }
+  ]
+}

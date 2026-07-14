@@ -1,0 +1,95 @@
+﻿<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>PDF Preview</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #2f3136;
+      font-family: Arial, sans-serif;
+    }
+    #status {
+      padding: 10px 12px;
+      color: #d1d5db;
+      font-size: 13px;
+      text-align: center;
+    }
+    #viewer {
+      padding: 12px 12px 18px 12px;
+      box-sizing: border-box;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin: 0 auto 14px auto;
+      background: #fff;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+    }
+  </style>
+</head>
+<body>
+<div id="status">Waiting for PDF...</div>
+<div id="viewer"></div>
+<script src="./pdf.min.js"></script>
+<script>
+  const statusEl = document.getElementById('status');
+  const viewerEl = document.getElementById('viewer');
+
+  function base64ToBytes(base64) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  }
+
+  async function renderPage(pdf, pageNumber) {
+    const page = await pdf.getPage(pageNumber);
+    const viewport = page.getViewport({ scale: 1 });
+    const targetWidth = Math.max(document.documentElement.clientWidth - 24, 280);
+    const scale = targetWidth / viewport.width;
+    const scaledViewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    const outputScale = Math.min(window.devicePixelRatio || 2, 3);
+    const canvasWidth = Math.floor(scaledViewport.width);
+    const canvasHeight = Math.floor(scaledViewport.height);
+    canvas.width = Math.floor(canvasWidth * outputScale);
+    canvas.height = Math.floor(canvasHeight * outputScale);
+    canvas.style.width = canvasWidth + 'px';
+    canvas.style.height = canvasHeight + 'px';
+    context.setTransform(outputScale, 0, 0, outputScale, 0, 0);
+    viewerEl.appendChild(canvas);
+    await page.render({ canvasContext: context, viewport: scaledViewport }).promise;
+  }
+
+  window.startPdfPreviewBase64 = async function(pdfBase64) {
+    try {
+      viewerEl.innerHTML = '';
+      statusEl.textContent = 'Loading PDF...';
+      if (!pdfBase64) {
+        statusEl.textContent = 'PDF file not found';
+        return;
+      }
+      if (!window.pdfjsLib) {
+        statusEl.textContent = 'PDF engine failed to load';
+        return;
+      }
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.js';
+      const pdf = await window.pdfjsLib.getDocument({ data: base64ToBytes(pdfBase64) }).promise;
+      statusEl.textContent = pdf.numPages + ' page(s)';
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        await renderPage(pdf, pageNumber);
+      }
+    } catch (error) {
+      statusEl.textContent = 'PDF render failed. Please download or open the original file.';
+    }
+  };
+</script>
+</body>
+</html>

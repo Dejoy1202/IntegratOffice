@@ -1,0 +1,16 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Please describe the basic information.",
+  "main": "",
+  "author": "",
+  "license": "",
+  "dependencies": {
+    "@temp/common": "file:../common/common",
+    "@temp/message": "file:../feature/message",
+    "@temp/mine": "file:../feature/mine",
+    "@temp/post": "file:../feature/mail",
+    "@temp/business": "file:../feature/business"
+  }
+}
+

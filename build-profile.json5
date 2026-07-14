@@ -1,0 +1,61 @@
+{
+  "app": {
+    "signingConfigs": [
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "6.0.0(20)",
+        "compatibleSdkVersion": "6.0.0(20)",
+        "runtimeOS": "HarmonyOS"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug",
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "message",
+      "srcPath": "./feature/message"
+    },
+    {
+      "name": "mine",
+      "srcPath": "./feature/mine"
+    },
+    {
+      "name": "mail",
+      "srcPath": "./feature/mail"
+    },
+    {
+      "name": "business",
+      "srcPath": "./feature/business"
+    },
+    {
+      "name": "common",
+      "srcPath": "./common/common"
+    },
+    {
+      "name": "dfx",
+      "srcPath": "./common/dfx",
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+# DevEco Studio and local build outputs
+.idea/
+.hvigor/
+**/build/
+**/.preview/
+oh_modules/
+**/oh_modules/
+node_modules/
+
+# Local machine configuration and signing material
+local.properties
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Python environments, caches, and secrets
+ai_server/.env
+ai_server/.venv/
+ai_server/venv/
+**/__pycache__/
+*.py[cod]
+
+# Logs and operating-system files
+*.log
+.DS_Store
+Thumbs.db
+
