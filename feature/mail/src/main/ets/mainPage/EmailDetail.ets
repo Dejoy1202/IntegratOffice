@@ -67,6 +67,8 @@ interface ExternalCalendarPayload {
   endTime: string;
 }
 
+let downloadSequence: number = 0;
+
 @Component
 export struct EmailDetail {
   @Consume('pageInfos') pageInfos: NavPathStack;
@@ -111,6 +113,7 @@ export struct EmailDetail {
   private readonly todoRefreshKey: string = 'todoRefreshVersion';
   private readonly todoPendingCountKey: string = 'todoPendingCount';
 
+  private disposed: boolean = false;
   mailId: number = 0;
   dialogController: CustomDialogController | null = null;
 
@@ -125,6 +128,7 @@ export struct EmailDetail {
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     this.dialogController = null;
   }
 
@@ -223,65 +227,58 @@ export struct EmailDetail {
     this.pageInfos.pushPathByName('MailAttachmentPreview', new MailAttachmentPreviewParam(item));
   }
 
-  private ensureAttachmentDir(context: common.UIAbilityContext): string {
+  private async saveAttachmentToCache(item: MailAttachment): Promise<void> {
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const dirPath: string = `${context.cacheDir}/mail_attachments`;
+    const targetPath: string = `${dirPath}/${item.name}`;
+    // 预览页也会使用同名缓存，写完后再替换目标文件。
+    const tempPath: string = `${context.cacheDir}/mail_download_${Date.now()}_${downloadSequence++}`;
     try {
-      if (!fs.accessSync(dirPath)) {
-        fs.mkdirSync(dirPath, true);
+      await fs.mkdir(dirPath, true);
+    } catch (error) {
+      if (!await fs.access(dirPath)) {
+        throw new Error(String(error));
       }
+    }
+    try {
+      if (item.sourceUri !== '') {
+        const source: fs.File = await fs.open(item.sourceUri, fs.OpenMode.READ_ONLY);
+        try {
+          await fs.copyFile(source.fd, tempPath);
+        } finally {
+          try {
+            await fs.close(source);
+          } catch (closeError) {
+            console.warn('Failed to close mail attachment');
+          }
+        }
+      } else if (item.rawFilePath !== '') {
+        const content: Uint8Array = await context.resourceManager.getRawFileContent(item.rawFilePath);
+        const file: fs.File = await fs.open(tempPath, fs.OpenMode.WRITE_ONLY | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+        try {
+          const buffer: ArrayBuffer = content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
+          if (await fs.write(file.fd, buffer) !== buffer.byteLength) {
+            throw new Error('incomplete attachment write');
+          }
+        } finally {
+          try {
+            await fs.close(file);
+          } catch (closeError) {
+            console.warn('Failed to close mail attachment');
+          }
+        }
+      } else {
+        throw new Error('empty attachment source');
+      }
+      await fs.rename(tempPath, targetPath);
     } catch (error) {
       try {
-        fs.mkdirSync(dirPath, true);
-      } catch (innerError) {
+        await fs.unlink(tempPath);
+      } catch (cleanupError) {
       }
-    }
-    return dirPath;
-  }
-
-  private copyFileToCache(sourcePath: string, targetPath: string): void {
-    const sourceFile: fs.File = fs.openSync(sourcePath, fs.OpenMode.READ_ONLY);
-    const targetFile: fs.File = fs.openSync(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-    const buffer: ArrayBuffer = new ArrayBuffer(64 * 1024);
-    try {
-      while (true) {
-        const readSize: number = fs.readSync(sourceFile.fd, buffer);
-        if (readSize <= 0) {
-          break;
-        }
-        const writeBuffer: ArrayBuffer = readSize === buffer.byteLength ? buffer : buffer.slice(0, readSize);
-        fs.writeSync(targetFile.fd, writeBuffer);
-      }
-    } finally {
-      fs.closeSync(sourceFile);
-      fs.closeSync(targetFile);
+      throw new Error(String(error));
     }
   }
-
-  private saveAttachmentToCache(item: MailAttachment): void {
-    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    const dirPath: string = this.ensureAttachmentDir(context);
-    const targetPath: string = `${dirPath}/${item.name}`;
-
-    if (item.sourceUri !== '') {
-      this.copyFileToCache(item.sourceUri, targetPath);
-      return;
-    }
-
-    if (item.rawFilePath !== '') {
-      const content: Uint8Array = context.resourceManager.getRawFileContentSync(item.rawFilePath);
-      const file: fs.File = fs.openSync(targetPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
-      try {
-        const buffer: ArrayBuffer = content.buffer.slice(content.byteOffset, content.byteOffset + content.byteLength);
-        fs.writeSync(file.fd, buffer);
-      } finally {
-        fs.closeSync(file);
-      }
-      return;
-    }
-
-    throw new Error('empty attachment source');
-  }
-
 
   private readFileBytes(filePath: string): Uint8Array {
     const stat = fs.statSync(filePath);
@@ -462,14 +459,19 @@ export struct EmailDetail {
     }
   }
 
-  private downloadAttachment(item: MailAttachment): void {
+  private async downloadAttachment(item: MailAttachment): Promise<void> {
     try {
-      this.saveAttachmentToCache(item);
+      await this.saveAttachmentToCache(item);
       MailStore.markAttachmentDownloaded(item.id);
+      if (this.disposed) {
+        return;
+      }
       this.attachmentDownloadVersion++;
       this.showToast(`${item.name} 已下载`);
     } catch (error) {
-      this.showToast('下载失败，附件文件不存在');
+      if (!this.disposed) {
+        this.showToast('下载失败，附件文件不存在');
+      }
     }
   }
 

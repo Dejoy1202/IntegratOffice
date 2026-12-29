@@ -82,10 +82,16 @@ export struct MailAttachmentPreview {
   @State downloaded: boolean = false;
   @State pdfViewerUrl: string = '';
   @State pdfViewerLoadFailed: boolean = false;
-  @State wordLoading: boolean = false;
+  @State previewLoading: boolean = false;
   @State showWordSearch: boolean = false;
   @State wordSearchKeyword: string = '';
   private webController: webview.WebviewController = new webview.WebviewController();
+
+  private disposed: boolean = false;
+
+  aboutToDisappear(): void {
+    this.disposed = true;
+  }
 
   private showToast(message: string): void {
     try {
@@ -209,16 +215,20 @@ export struct MailAttachmentPreview {
       .split('&amp;').join('&');
   }
 
-  private readFileBytes(filePath: string): Uint8Array {
-    const stat = fs.statSync(filePath);
-    const file: fs.File = fs.openSync(filePath, fs.OpenMode.READ_ONLY);
-    const buffer: ArrayBuffer = new ArrayBuffer(stat.size);
+  private async readFileBytes(filePath: string): Promise<Uint8Array> {
+    const file: fs.File = await fs.open(filePath, fs.OpenMode.READ_ONLY);
     try {
-      fs.readSync(file.fd, buffer);
+      const size: number = (await fs.stat(file.fd)).size;
+      const buffer: ArrayBuffer = new ArrayBuffer(size);
+      const length: number = await fs.read(file.fd, buffer);
+      return new Uint8Array(buffer, 0, length);
     } finally {
-      fs.closeSync(file);
+      try {
+        await fs.close(file);
+      } catch (closeError) {
+        console.warn('Failed to close mail attachment');
+      }
     }
-    return new Uint8Array(buffer);
   }
 
   private extractDocxDocumentXml(content: Uint8Array): string {
@@ -268,46 +278,30 @@ export struct MailAttachmentPreview {
     return dirPath;
   }
 
-  private loadCompressedWordPreviewText(): void {
-    if (!this.isWordAttachment()) {
+  private async loadCompressedWordPreviewText(): Promise<void> {
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const attachmentPath: string = this.materializeAttachment();
+    const previewDir: string = this.ensureWordPreviewDir(context);
+    await zlib.decompressFile(attachmentPath, previewDir, {});
+    if (this.disposed) {
       return;
     }
-    this.wordLoading = true;
-    let attachmentPath: string = '';
-    let previewDir: string = '';
+    const xmlBytes: Uint8Array = await this.readFileBytes(`${previewDir}/word/document.xml`);
+    let relsXml: string = '';
     try {
-      const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-      attachmentPath = this.materializeAttachment();
-      previewDir = this.ensureWordPreviewDir(context);
-    } catch (error) {
-      this.wordLoading = false;
+      const relsBytes: Uint8Array = await this.readFileBytes(`${previewDir}/word/_rels/document.xml.rels`);
+      relsXml = this.decodeUtf8(relsBytes, 0, relsBytes.length);
+    } catch (relsError) {
+      relsXml = '';
+    }
+    if (this.disposed) {
       return;
     }
-
-    zlib.decompressFile(attachmentPath, previewDir, {}).then(() => {
-      try {
-        const xmlPath: string = `${previewDir}/word/document.xml`;
-        const xmlBytes: Uint8Array = this.readFileBytes(xmlPath);
-        const xml: string = this.decodeUtf8(xmlBytes, 0, xmlBytes.length);
-        let relsXml: string = '';
-        try {
-          const relsPath: string = `${previewDir}/word/_rels/document.xml.rels`;
-          const relsBytes: Uint8Array = this.readFileBytes(relsPath);
-          relsXml = this.decodeUtf8(relsBytes, 0, relsBytes.length);
-        } catch (relsError) {
-          relsXml = '';
-        }
-        this.wordPreviewBlocks = this.parseWordBlocks(xml, relsXml, previewDir);
-        this.previewText = this.wordPreviewBlocks.length > 0 ? this.getTextFromWordBlocks(this.wordPreviewBlocks) : this.parseWordXml(xml);
-      } catch (error) {
-        this.wordPreviewBlocks = [];
-        this.previewText = [];
-      }
-      this.wordLoading = false;
-    }).catch(() => {
-      this.wordLoading = false;
-    });
+    const xml: string = this.decodeUtf8(xmlBytes, 0, xmlBytes.length);
+    this.wordPreviewBlocks = this.parseWordBlocks(xml, relsXml, previewDir);
+    this.previewText = this.wordPreviewBlocks.length > 0 ? this.getTextFromWordBlocks(this.wordPreviewBlocks) : this.parseWordXml(xml);
   }
+
   private findNextTag(xml: string, tagName: string, searchIndex: number): number {
     let index: number = searchIndex;
     const prefix: string = `<${tagName}`;
@@ -522,17 +516,8 @@ export struct MailAttachmentPreview {
     }
     return result;
   }
-  private loadWordPreviewText(): string[] {
+  private loadWordPreviewText(content: Uint8Array): string[] {
     try {
-      let content: Uint8Array = new Uint8Array(0);
-      if (this.rawFilePath !== '') {
-        const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-        content = context.resourceManager.getRawFileContentSync(this.rawFilePath);
-      } else if (this.sourceUri !== '') {
-        const attachmentPath: string = this.materializeAttachment();
-        content = this.readFileBytes(attachmentPath);
-      }
-
       if (content.length <= 0) {
         return [];
       }
@@ -546,9 +531,8 @@ export struct MailAttachmentPreview {
     }
   }
 
-  private loadPlainTextPreviewText(): string[] {
+  private loadPlainTextPreviewText(content: Uint8Array): string[] {
     try {
-      const content: Uint8Array = this.readAttachmentBytes();
       if (content.length <= 0) {
         return [];
       }
@@ -651,14 +635,17 @@ export struct MailAttachmentPreview {
     this.writeRawFileToCache('pdfjs/pdf.worker.min.js', `${viewerDir}/pdf.worker.min.js`);
   }
 
-  private readAttachmentBytes(): Uint8Array {
-    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
-    if (this.rawFilePath !== '') {
-      return context.resourceManager.getRawFileContentSync(this.rawFilePath);
-    }
-    if (this.sourceUri !== '') {
-      const attachmentPath: string = this.materializeAttachment();
-      return this.readFileBytes(attachmentPath);
+  private async readAttachmentBytes(): Promise<Uint8Array> {
+    try {
+      if (this.rawFilePath !== '') {
+        const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+        return await context.resourceManager.getRawFileContent(this.rawFilePath);
+      }
+      if (this.sourceUri !== '') {
+        return await this.readFileBytes(this.sourceUri);
+      }
+    } catch (error) {
+      // 返回空内容，让 Word 预览继续尝试解压。
     }
     return new Uint8Array(0);
   }
@@ -700,15 +687,33 @@ export struct MailAttachmentPreview {
     throw new Error('empty attachment source');
   }
 
-  private buildPdfViewerUrl(): string {
+  private async loadDocumentPreview(): Promise<void> {
+    this.previewLoading = true;
     try {
-      const pdfContent: Uint8Array = this.readAttachmentBytes();
-      if (pdfContent.length <= 0) {
-        return '';
+      const content: Uint8Array = await this.readAttachmentBytes();
+      if (this.disposed) {
+        return;
       }
-      return this.encodeBase64(pdfContent);
+      if (this.isWordAttachment()) {
+        this.previewText = this.loadWordPreviewText(content);
+        if (this.previewText.length === 0) {
+          await this.loadCompressedWordPreviewText();
+        }
+      } else if (this.isPlainTextAttachment()) {
+        this.previewText = this.loadPlainTextPreviewText(content);
+      } else {
+        this.pdfViewerUrl = this.encodeBase64(content);
+      }
     } catch (error) {
-      return '';
+      if (!this.disposed) {
+        this.wordPreviewBlocks = [];
+        this.previewText = [];
+        this.pdfViewerLoadFailed = this.isPdfAttachment();
+      }
+    } finally {
+      if (!this.disposed) {
+        this.previewLoading = false;
+      }
     }
   }
 
@@ -1046,13 +1051,13 @@ export struct MailAttachmentPreview {
         Column() {
           if (this.getWordBlocksForPreview().length === 0) {
             Column() {
-              Text(this.wordLoading ? '正在加载文档...' : '预览失败')
+              Text(this.previewLoading ? '正在加载文档...' : '预览失败')
                 .fontSize(18)
                 .fontWeight(FontWeight.Medium)
                 .fontColor('#111827')
                 .margin({ bottom: 8 });
 
-              Text(this.wordLoading ? '文档较大时需要一点时间生成预览' : '可能原因：文件损坏、格式暂不支持或附件源文件不存在')
+              Text(this.previewLoading ? '文档较大时需要一点时间生成预览' : '可能原因：文件损坏、格式暂不支持或附件源文件不存在')
                 .fontSize(14)
                 .fontColor('#6B7280')
                 .lineHeight(22)
@@ -1152,7 +1157,10 @@ export struct MailAttachmentPreview {
   }  @Builder
   private PdfPreview(): void {
     Column() {
-      if (this.pdfViewerUrl === '' || this.pdfViewerLoadFailed) {
+      if (this.previewLoading) {
+        Text('正在加载文档...')
+          .height(500);
+      } else if (this.pdfViewerUrl === '' || this.pdfViewerLoadFailed) {
         Column() {
           Image($r('app.media.ic_PDF'))
             .width(72)
@@ -1272,20 +1280,9 @@ export struct MailAttachmentPreview {
       this.previewRawFilePaths = param.previewRawFilePaths;
       this.sourceUri = param.sourceUri;
       this.downloaded = MailStore.isAttachmentDownloaded(param.id);
-      if (this.isWordAttachment()) {
-        this.wordPreviewBlocks = [];
-        this.previewText = this.loadWordPreviewText();
-        if (this.getWordBlocksForPreview().length === 0) {
-          this.loadCompressedWordPreviewText();
-        }
-      } else if (this.isPlainTextAttachment()) {
-        this.previewText = this.loadPlainTextPreviewText();
-      } else {
-        this.previewText = param.previewText;
-      }
-      if (this.isPdfAttachment()) {
-        this.pdfViewerLoadFailed = false;
-        this.pdfViewerUrl = this.buildPdfViewerUrl();
+      this.previewText = param.previewText;
+      if (this.isWordAttachment() || this.isPlainTextAttachment() || this.isPdfAttachment()) {
+        this.loadDocumentPreview();
       }
     });
   }
